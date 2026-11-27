@@ -1,83 +1,147 @@
-# Packet Watch: Network Intrusion Analyzer
+# Packet Watch
 
-Packet Watch is a Windows command-line, passive network intrusion analyzer written in Python 3.10+. It captures live traffic with Scapy/Npcap and applies explicit, explainable signature/rule logic for exactly ten attack patterns.
+Packet Watch is a Windows command-line network analyzer that passively captures live traffic with Scapy/Npcap and applies explicit, explainable rules to identify network activity that may indicate an attack. It is written for Python 3.10 and later.
 
-## Scope
+Packet Watch is a rule-based analysis tool, not a guarantee of compromise or a replacement for a full network security monitoring platform. Use it only on networks you own or are authorized to monitor.
 
-Packet Watch is intentionally not an ML IDS, anomaly detector, web/GUI dashboard, distributed collector, SIEM, Wireshark replacement, or PCAP-first application. Detection state is maintained continuously in a configurable rolling window; periodic reports do not reset state.
+## Features
 
-## Ten detections
+- Live packet capture with Scapy and Npcap; packets are processed in memory rather than saved as a PCAP.
+- Ten configurable detection rules, using a rolling window of packet observations.
+- Severity scores, evidence, observed values, configured thresholds, and MITRE ATT&CK references on alerts.
+- Optional AbuseIPDB reputation lookups and SSLBL JA3 fingerprint lookups.
+- IP/port allowlisting, chronological alert timelines, Rich terminal output, and CSV/PDF reports.
+- Windows adapter discovery and mapping to the corresponding Npcap interface.
 
-1. Port Scanning  
-2. SYN Flood  
-3. ARP Spoofing  
-4. DNS Tunneling  
-5. Brute-Force Attempts  
-6. Malicious Encrypted Traffic using TLS/JA3 Fingerprinting  
-7. ICMP Flood  
-8. Ping Sweep  
-9. MAC Flooding  
-10. Non-Standard Port / Protocol Mismatch
+### Detection rules
 
-## Architecture
+| Rule | Detection |
+| --- | --- |
+| `PW-PORT-001` | Port scanning: many request-side destination ports from one source |
+| `PW-SYN-001` | SYN flood indicators: elevated SYN activity and SYN/SYN-ACK relationship |
+| `PW-ARP-001` | ARP spoofing indicator: conflicting IP-to-MAC observations |
+| `PW-DNS-001` | DNS tunneling indicators: query volume, label length, and entropy heuristics |
+| `PW-BRUTE-001` | Repeated TCP connection attempts to selected service ports |
+| `PW-JA3-001` | TLS ClientHello JA3 fingerprint matches SSLBL threat data |
+| `PW-ICMP-001` | Elevated ICMP packet count |
+| `PW-PING-001` | ICMP activity to many distinct destination IPs |
+| `PW-MAC-001` | Many distinct observed source MAC addresses |
+| `PW-MISMATCH-001` | Repeated use of protocol/destination-port combinations outside configured signatures |
 
-`Live Capture -> Packet Parser -> Per-Source Rolling State -> Signature Detection -> Severity -> IP Reputation -> Correlation/Timeline -> Whitelist -> Rich Terminal -> PDF/CSV`
+These are indicators based on observable network behavior, not proof of malicious intent. Thresholds and service signatures may need tuning for the monitored network.
 
-The parser normalizes only fields needed by the detector/reporting layers. Optional threat intelligence is isolated and failure-tolerant.
+## Requirements
 
-## Windows requirements
-
-- Windows 10/11
+- Windows 10 or 11
 - Python 3.10+
-- Npcap installed with packet-capture support
-- Administrator/elevated terminal may be required depending on capture/interface permissions
+- Npcap installed and available to Scapy
+- An elevated terminal may be required, depending on capture-driver and interface permissions
 
-The normal workflow does not require Wireshark.
+Wireshark is not required for the normal Packet Watch workflow.
 
-## Setup
+## Installation
+
+From the project directory, create a virtual environment and install the dependencies:
 
 ```powershell
 py -3.10 -m venv .venv
-.venv\Scripts\python -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+Install Npcap from the [official Npcap project](https://npcap.com/). If you want to use the optional AbuseIPDB integration, copy the example environment file:
+
+```powershell
 Copy-Item .env.example .env
 ```
 
-Install Npcap from the official Npcap project and verify that Scapy can enumerate interfaces.
+See [Windows setup](docs/windows-setup.md) for additional setup and interface guidance.
 
 ## Configuration
 
-Edit `config/config.json` for thresholds, rolling window, report interval, whitelist IPs/ports, capture interface, and threat-data settings.
+Edit [`config/config.json`](config/config.json) to set:
 
-Set the AbuseIPDB API key in `.env` as `PACKET_WATCH_ABUSEIPDB_API_KEY=...`. The key is never stored in source code.
+- The rolling detection window and periodic report interval.
+- Capture interface and promiscuous-mode setting.
+- Whitelisted IP addresses and destination ports.
+- Detector thresholds.
+- AbuseIPDB and SSLBL settings, including request timeouts and refresh intervals.
 
-SSLBL's JA3 fingerprint blacklist is configured to refresh no more frequently than every 15 minutes by default. The feed is optional: if it is unavailable, Packet Watch still calculates and reports observed JA3 values where available.
+To enable AbuseIPDB lookups, set `PACKET_WATCH_ABUSEIPDB_API_KEY` in `.env`. Keep `.env` private; it is ignored by Git. Without a configured key, AbuseIPDB enrichment is unavailable.
+
+SSLBL JA3 feed lookups are enabled in the default configuration and refresh at most once every 15 minutes by default. Feed access is best-effort: if the feed is unavailable, packet processing continues, but JA3-match detections depend on available feed data.
+
+The application may contact AbuseIPDB and SSLBL for these optional lookups. Packet capture itself is passive; these enrichment requests are outbound network traffic.
 
 ## Usage
 
+Run commands from the project directory:
+
 ```powershell
-.venv\Scripts\python -m packet_watch interfaces
-.venv\Scripts\python -m packet_watch info
-.venv\Scripts\python -m packet_watch monitor --interface "YOUR INTERFACE NAME"
+# List Scapy/Npcap capture interfaces
+.\.venv\Scripts\python.exe -m packet_watch interfaces
+
+# Show the active Windows adapter and its Npcap interface
+.\.venv\Scripts\python.exe -m packet_watch interfaces --active
+
+# Show configuration/session information
+.\.venv\Scripts\python.exe -m packet_watch info
+
+# Start capture on a named interface
+.\.venv\Scripts\python.exe -m packet_watch monitor --interface "YOUR INTERFACE NAME"
+
+# Or let Packet Watch select the active Windows interface
+.\.venv\Scripts\python.exe -m packet_watch monitor --auto
 ```
 
-Press `Ctrl+C` to stop capture and write final PDF/CSV reports under `reports/`.
+Press `Ctrl+C` to stop monitoring. Packet Watch writes final CSV and PDF reports to `reports/`; periodic reports are also written at the configured interval. The rolling detection state continues across periodic report exports and is held in memory for the running process.
+
+The `export` command exports the current in-memory session and is intended for embedded/library use; a separate command invocation does not restore a previous monitoring session.
+
+Use `--help` for CLI options. To select a non-default configuration file, put the global option before the subcommand, for example:
+
+```powershell
+.\.venv\Scripts\python.exe -m packet_watch --config "config\lab.json" info
+```
+
+## Reports and alert handling
+
+CSV reports include alert details, evidence, observed values, thresholds, MITRE metadata, available reputation/JA3 enrichment, whitelist status, and timeline correlation fields. PDF reports provide an incident-oriented summary rather than a packet dump.
+
+Whitelisted detections are suppressed from normal alert output but retained in reports and the timeline with their suppression reason. Reports contain alert and network metadata; protect them according to your organization's data-handling practices.
 
 ## Testing
 
-The test suite feeds synthetic parsed packet objects directly to the rolling state and detector layers. This keeps the core logic testable without making PCAP ingestion a product feature.
+Run the unit and integration tests from the project directory:
 
 ```powershell
-.venv\Scripts\python -m pytest -q
+.\.venv\Scripts\python.exe -m pytest -q
 ```
 
-## Reports
+The tests exercise rolling state, detection, enrichment behavior, and reporting with test data. They do not validate live capture through Npcap.
 
-CSV includes alert metadata, evidence, observed values, thresholds, MITRE metadata, reputation enrichment, JA3 information and whitelist state. PDF is an incident-oriented summary rather than a raw packet dump.
+## Architecture
+
+```text
+Scapy/Npcap capture
+        -> packet parser
+        -> per-source rolling state
+        -> detection rules and severity scoring
+        -> whitelist handling
+        -> optional threat-intelligence enrichment
+        -> alert timeline and Rich terminal output
+        -> CSV/PDF reports
+```
+
+The implementation and further details are documented in [architecture](docs/architecture.md), [detection rules](docs/detection-rules.md), [limitations](docs/limitations.md), and [Windows setup](docs/windows-setup.md).
 
 ## Limitations
 
-Packet Watch is network-only. It cannot inspect process execution, files, memory or endpoint behavior. On switched networks, the host generally sees only traffic that reaches its interface; wider visibility needs a mirror port, gateway placement or future distributed collection. Encrypted application payloads are not decrypted. JA3 is a supporting indicator because applications can share TLS libraries. Rule thresholds require tuning for individual networks. Continuous operation is required while the attack occurs.
+- Packet Watch provides network-only visibility. It does not inspect processes, files, memory, or endpoint behavior.
+- Encrypted application payloads are not decrypted or inspected.
+- On a switched network, a host normally sees traffic delivered to its interface; broader visibility requires suitable network placement, such as a mirror port or gateway.
+- Monitoring must be running while the activity occurs. Packet Watch does not provide persistent, centralized collection.
+- JA3 is a supporting indicator; unrelated applications can share TLS fingerprints.
+- Threshold rules can produce false positives and require environment-specific tuning.
 
-## Future scope (documented, not implemented)
-
-Distributed collection, centralized multi-source analysis, client-server transport, endpoint telemetry, ML detection, statistical baselining and enterprise SIEM/XDR functionality.
+Machine-learning detection, statistical baselining, distributed collection, centralized analysis, endpoint telemetry, and SIEM/XDR functionality are not implemented.
